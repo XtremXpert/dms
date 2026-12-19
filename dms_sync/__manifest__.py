@@ -1,7 +1,7 @@
 {
     "name": "DMS Sync",
-    "summary": "Per-device sync scope for the DMS desktop client: Odoo decides what syncs.",
-    "version": "20.0.1.0.0",
+    "summary": "Per-device sync scope for the desktop client: Odoo decides what syncs.",
+    "version": "20.0.1.1.0",
     "category": "Document Management",
     "license": "LGPL-3",
     "website": "https://github.com/OCA/dms",

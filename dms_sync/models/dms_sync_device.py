@@ -10,11 +10,8 @@ Access groups still apply underneath — the scope is an intersection,
 never an elevation.
 """
 
-from odoo import api
-from odoo import fields
-from odoo import models
-from odoo.exceptions import AccessError
-from odoo.exceptions import ValidationError
+from odoo import api, fields, models
+from odoo.exceptions import AccessError, UserError, ValidationError
 
 
 class DmsSyncDevice(models.Model):
@@ -24,8 +21,12 @@ class DmsSyncDevice(models.Model):
 
     name = fields.Char(required=True)
     user_id = fields.Many2one(
-        "res.users", string="Utilisateur", required=True, readonly=True,
-        default=lambda self: self.env.user, index=True,
+        "res.users",
+        string="Utilisateur",
+        required=True,
+        readonly=True,
+        default=lambda self: self.env.user,
+        index=True,
     )
     hostname = fields.Char(string="Nom de l'hôte")
     paused = fields.Boolean(string="Suspendu", default=False)
@@ -54,7 +55,24 @@ class DmsSyncDevice(models.Model):
         """Every client call is bound to a device owned by the caller."""
         for device in self:
             if device.user_id != self.env.user:
-                raise AccessError("Cet appareil n'appartient pas à cet utilisateur.")
+                raise AccessError(
+                    self.env._("Cet appareil n'appartient pas à cet utilisateur.")
+                )
+
+    def _check_active(self):
+        """A suspended device gets no file endpoint, whoever calls it.
+
+        ``paused`` is a decision made in Odoo: the client is expected to stop
+        syncing, and this check makes the rule hold even for a modified
+        client. Reading the profile (``action_get_scope``) stays allowed so
+        the client can learn it is suspended; editing the scope
+        (``action_set_scope``) too, so lines can be prepared before resuming.
+        """
+        for device in self:
+            if device.paused:
+                raise UserError(
+                    self.env._("Appareil suspendu dans Odoo : synchronisation refusée.")
+                )
 
     def action_get_scope(self):
         """The sync profile: enabled lines with directory paths and modes.
@@ -86,18 +104,22 @@ class DmsSyncDevice(models.Model):
         ones: the directory must already appear in the device scope."""
         self._check_own_device()
         if not isinstance(lines, list):
-            raise ValidationError("Périmètre invalide.")
+            raise ValidationError(self.env._("Périmètre invalide."))
         known = {line.directory_id.id: line for line in self.scope_line_ids}
         for entry in lines:
             line = known.get(entry.get("directory_id"))
             if not line:
-                raise AccessError("Répertoire hors du périmètre de l'appareil.")
+                raise AccessError(
+                    self.env._("Répertoire hors du périmètre de l'appareil.")
+                )
             if entry.get("mode") not in ("two_way", "read_down"):
-                raise ValidationError("Mode de synchronisation invalide.")
-            line.write({
-                "enabled": bool(entry.get("enabled")),
-                "mode": entry.get("mode"),
-            })
+                raise ValidationError(self.env._("Mode de synchronisation invalide."))
+            line.write(
+                {
+                    "enabled": bool(entry.get("enabled")),
+                    "mode": entry.get("mode"),
+                }
+            )
         return True
 
     @api.model
@@ -125,7 +147,9 @@ class DmsSyncDevice(models.Model):
         """File endpoints refuse anything outside the enabled scope."""
         self.ensure_one()
         if dms_file.directory_id not in self._scope_directories():
-            raise AccessError("Fichier hors du périmètre de synchronisation.")
+            raise AccessError(
+                self.env._("Fichier hors du périmètre de synchronisation.")
+            )
 
     def action_list_sync_files(self):
         """Checksums of every file in scope: the client's change detection.
@@ -133,9 +157,12 @@ class DmsSyncDevice(models.Model):
         The SHA1 on dms.file is the sync truth — the client compares its
         local checksums against this list and pulls or pushes the diffs."""
         self._check_own_device()
-        files = self.env["dms.file"].search([
-            ("directory_id", "in", self._scope_directories().ids),
-        ])
+        self._check_active()
+        files = self.env["dms.file"].search(
+            [
+                ("directory_id", "in", self._scope_directories().ids),
+            ]
+        )
         return [
             {
                 "id": dms_file.id,
@@ -151,9 +178,10 @@ class DmsSyncDevice(models.Model):
     def action_get_file(self, file_id):
         """Download one in-scope file (the sync engine's pull path)."""
         self._check_own_device()
+        self._check_active()
         dms_file = self.env["dms.file"].browse(file_id).exists()
         if not dms_file:
-            raise ValidationError("Fichier introuvable.")
+            raise ValidationError(self.env._("Fichier introuvable."))
         self._check_file_in_scope(dms_file)
         # Read through the caller: access groups still apply on top of scope.
         dms_file = dms_file.with_user(self.env.user)
@@ -168,22 +196,48 @@ class DmsSyncDevice(models.Model):
     def action_put_file(self, directory_id, name, content_b64, checksum):
         """Upload one in-scope file (the sync engine's push path).
 
+        The direction is the server's call: a ``read_down`` line takes no
+        upload, even from a client that would try (the client obeys the mode,
+        the server enforces it). A suspended device takes nothing either.
+
         Overwriting existing content goes through dms.file's normal write
         path — with dms_versions installed, the replaced content is
         archived first, so a client push can never destroy history."""
         self._check_own_device()
+        self._check_active()
         directory = self.env["dms.directory"].browse(directory_id).exists()
         if not directory or directory not in self._scope_directories():
-            raise AccessError("Répertoire hors du périmètre de synchronisation.")
-        existing = self.env["dms.file"].search([
-            ("directory_id", "=", directory_id), ("name", "=", name),
-        ], limit=1)
+            raise AccessError(
+                self.env._("Répertoire hors du périmètre de synchronisation.")
+            )
+        lines = self.scope_line_ids.filtered(
+            lambda line: line.enabled and line.directory_id == directory
+        )
+        if "two_way" not in lines.mapped("mode"):
+            raise AccessError(
+                self.env._(
+                    "Répertoire en lecture seule (descendant seul) : envoi refusé."
+                )
+            )
+        existing = self.env["dms.file"].search(
+            [
+                ("directory_id", "=", directory_id),
+                ("name", "=", name),
+            ],
+            limit=1,
+        )
         if existing:
             existing.with_user(self.env.user).write({"content": content_b64})
             return {"id": existing.id, "checksum": existing.checksum or ""}
-        dms_file = self.env["dms.file"].with_user(self.env.user).create({
-            "name": name,
-            "directory_id": directory_id,
-            "content": content_b64,
-        })
+        dms_file = (
+            self.env["dms.file"]
+            .with_user(self.env.user)
+            .create(
+                {
+                    "name": name,
+                    "directory_id": directory_id,
+                    "content": content_b64,
+                }
+            )
+        )
         return {"id": dms_file.id, "checksum": dms_file.checksum or ""}
