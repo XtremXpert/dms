@@ -1,8 +1,11 @@
 # Copyright 2026 XtremXpert
 # License LGPL-3.0 or later (http://www.gnu.org/licenses/lgpl).
+from psycopg2 import IntegrityError
+
 from odoo import Command
-from odoo.exceptions import AccessError, ValidationError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tests import tagged
+from odoo.tools import mute_logger
 
 from odoo.addons.dms.tests.common import DocumentsBaseCase
 
@@ -108,9 +111,7 @@ class TestSyncDevice(DocumentsBaseCase):
 
     def test_get_file_out_of_scope_is_refused(self):
         with self.assertRaises(AccessError):
-            self.device.with_user(self.dms_user).action_get_file(
-                self.outside_file.id
-            )
+            self.device.with_user(self.dms_user).action_get_file(self.outside_file.id)
 
     def test_get_a_missing_file_is_refused(self):
         with self.assertRaises(ValidationError):
@@ -121,6 +122,36 @@ class TestSyncDevice(DocumentsBaseCase):
             self.device.with_user(self.dms_user).action_put_file(
                 self.other_directory.id, "refuse.txt", "ZGF0YQ==", False
             )
+
+    def test_put_file_refused_when_line_is_read_down(self):
+        self.line.mode = "read_down"
+        device = self.device.with_user(self.dms_user)
+        original_checksum = self.file.checksum
+        with self.assertRaises(AccessError):
+            device.action_put_file(self.directory.id, "monte.txt", "ZGF0YQ==", False)
+        with self.assertRaises(AccessError):
+            device.action_put_file(self.directory.id, self.file.name, "YXV0cmU=", False)
+        self.assertFalse(
+            self.env["dms.file"].search(
+                [
+                    ("directory_id", "=", self.directory.id),
+                    ("name", "=", "monte.txt"),
+                ]
+            )
+        )
+        self.assertEqual(self.file.checksum, original_checksum)
+
+    def test_paused_device_gets_no_file_endpoint(self):
+        self.device.paused = True
+        device = self.device.with_user(self.dms_user)
+        with self.assertRaises(UserError):
+            device.action_list_sync_files()
+        with self.assertRaises(UserError):
+            device.action_get_file(self.file.id)
+        with self.assertRaises(UserError):
+            device.action_put_file(self.directory.id, "suspendu.txt", "ZGF0YQ==", False)
+        # The client still reads its profile to learn it is suspended.
+        self.assertTrue(device.action_get_scope()["paused"])
 
     def test_put_file_creates_then_overwrites(self):
         device = self.device.with_user(self.dms_user)
@@ -150,18 +181,22 @@ class TestSyncDevice(DocumentsBaseCase):
                 "group_ids": [Command.set(restricted_group.ids)],
             }
         )
-        offered = self.env["dms.sync.device"].with_user(
-            self.dms_user
-        ).action_available_directories()
+        offered = (
+            self.env["dms.sync.device"]
+            .with_user(self.dms_user)
+            .action_available_directories()
+        )
         self.assertNotIn(restricted.id, [entry["id"] for entry in offered])
         self.env.invalidate_all()
-        offered_manager = self.env["dms.sync.device"].with_user(
-            self.dms_manager_user
-        ).action_available_directories()
+        offered_manager = (
+            self.env["dms.sync.device"]
+            .with_user(self.dms_manager_user)
+            .action_available_directories()
+        )
         self.assertIn(restricted.id, [entry["id"] for entry in offered_manager])
 
     def test_device_name_is_unique_per_user(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(IntegrityError), mute_logger("odoo.sql_db"):
             self.env["dms.sync.device"].create(
                 {"name": "Portable", "user_id": self.dms_user.id}
             )
