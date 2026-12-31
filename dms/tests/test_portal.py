@@ -40,6 +40,11 @@ class TestDmsPortal(odoo.tests.HttpCase, StorageAttachmentBaseCase):
         cls._create_attachment("test.txt")
         cls._create_attachment("test2.txt", cls.other_partner)
         cls.directory_partner = cls._get_partner_directory()
+        # The directory is named after partner.display_name when the attachment
+        # creates it; other installed modules rewrite a portal partner's
+        # display_name (its login, e.g. in diverse club_base), so pin the name
+        # the tour looks for.
+        cls.directory_partner.name = "Joel Willis"
         cls.other_directory_partner = cls._get_partner_directory(cls.other_partner)
         cls.file_partner = cls.directory_partner.file_ids[0]
         cls.other_file_partner = cls.other_directory_partner.file_ids[0]
