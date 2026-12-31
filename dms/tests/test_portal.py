@@ -24,10 +24,14 @@ class TestDmsPortal(odoo.tests.HttpCase, StorageAttachmentBaseCase):
             ],
             limit=1,
         ).name = "Partners"
-        cls.portal_user = cls.env["res.users"].search(
-            [("login", "=", "portal")], limit=1
-        ) or new_test_user(
-            cls.env, login="portal", password="portal", groups="base.group_portal"
+        # A dedicated portal user: the "portal" login may already exist in a
+        # shared database (another test's user, possibly internal), which made
+        # the tour land on a different document listing.
+        cls.portal_user = new_test_user(
+            cls.env,
+            login="dms_portal_tour",
+            password="dms_portal_tour",
+            groups="base.group_portal",
         )
         cls.partner = cls.portal_user.partner_id
         # The partner's directory is named after the partner; set it before
@@ -68,7 +72,7 @@ class TestDmsPortal(odoo.tests.HttpCase, StorageAttachmentBaseCase):
         cls.env.flush_all()
 
     def test_access_portal(self):
-        self.authenticate("portal", "portal")
+        self.authenticate("dms_portal_tour", "dms_portal_tour")
         # 404: Incorrect access_token
         file_text = self.create_file(directory=self.directory_partner)
         url = f"{file_text.access_url}&access_token=abc-def"
@@ -90,9 +94,9 @@ class TestDmsPortal(odoo.tests.HttpCase, StorageAttachmentBaseCase):
     def test_tour(self):
         for tour in ("dms_portal_mail_tour", "dms_portal_partners_tour"):
             with self.subTest(tour=tour):
-                self.start_tour("/my/dms", tour, login="portal")
+                self.start_tour("/my/dms", tour, login="dms_portal_tour")
 
-    @users("portal")
+    @users("dms_portal_tour")
     @mute_logger("odoo.addons.base.models.ir_rule")
     def test_permission_portal_user_access_own_attachment(self):
         """
@@ -116,7 +120,7 @@ class TestDmsPortal(odoo.tests.HttpCase, StorageAttachmentBaseCase):
         with self.assertRaises(AccessError, msg="Portal user should not create"):
             directory.check_access("create")
 
-    @users("portal")
+    @users("dms_portal_tour")
     @mute_logger("odoo.addons.base.models.ir_rule")
     def test_permission_portal_user_access_other_attachment(self):
         """
@@ -136,7 +140,7 @@ class TestDmsPortal(odoo.tests.HttpCase, StorageAttachmentBaseCase):
         with self.assertRaises(AccessError, msg="Portal user should not have access"):
             file.check_access("unlink")
 
-    @users("portal")
+    @users("dms_portal_tour")
     @mute_logger("odoo.addons.base.models.ir_rule")
     def test_binary_access_token(self):
         """Binary streaming (``/web/image``) honors DMS access tokens.
@@ -181,7 +185,7 @@ class TestDmsPortal(odoo.tests.HttpCase, StorageAttachmentBaseCase):
         ``OR([[], [...]])`` — the empty domain is TRUE, so the OR collapsed
         and the search never filtered anything.
         """
-        self.authenticate("portal", "portal")
+        self.authenticate("dms_portal_tour", "dms_portal_tour")
         response = self.url_open("/my/dms?search_in=name&search=zzz-no-match")
         self.assertNotIn(
             "Partners",

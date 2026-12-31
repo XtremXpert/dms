@@ -26,10 +26,14 @@ class DmsFieldTestMixin:
                 "explicit_user_ids": [(6, 0, [cls.env.ref("base.user_admin").id])],
             }
         )
-        # Root directory not linked to the template, to be used as parent
+        # Root directory not linked to the template, to be used as parent.
+        # Its name sorts first (dms.directory._order = complete_name) so that
+        # storage.root_directory_ids[:1] is this one, never the template's own
+        # directory — a child created under the template directory would be
+        # walked again by _create_child_directories (endless recursion).
         cls.env["dms.directory"].create(
             {
-                "name": "Test Root Directory",
+                "name": "AAA Test Root Directory",
                 "is_root_directory": True,
                 "storage_id": cls.storage.id,
                 "group_ids": [(6, 0, cls.access_group.ids)],
