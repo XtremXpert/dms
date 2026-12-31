@@ -10,8 +10,10 @@ from odoo.tools import mute_logger
 
 from odoo.addons.base.tests.common import BaseCommon
 
+from .common import DmsFieldTestMixin
 
-class TestDmsField(BaseCommon):
+
+class TestDmsField(DmsFieldTestMixin, BaseCommon):
     # Odoo 20 : BaseCommon bascule chaque test sur un utilisateur de test ; ces
     # tests préparent leurs données en superutilisateur, comme en 18.0.
     _test_user_groups = None
@@ -25,7 +27,8 @@ class TestDmsField(BaseCommon):
             {"name": "Test group", "user_ids": [(4, cls.user_a.id)]}
         )
         cls.user_b = new_test_user(cls.env, login="test-user-b")
-        cls.template = cls.env.ref("dms_field.field_template_partner")
+        # La donnée de démo n'est pas chargée en CI : on crée le gabarit (idem amont 20.0).
+        cls.template = cls._create_partner_template()
         cls.template.group_ids.group_ids = [(4, cls.group.id)]
         cls.template.group_ids.explicit_user_ids = [(4, cls.user_b.id)]
         cls.storage = cls.template.storage_id
